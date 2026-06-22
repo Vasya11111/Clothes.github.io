@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>WebGPU Cloth — физика / волны + поворот</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #1a1a2e;
+            font-family: monospace;
+        }
+        canvas {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+        #ui {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            background: rgba(0,0,0,0.8);
+            color: #0f0;
+            padding: 10px;
+            border: 1px solid #0f0;
+            border-radius: 4px;
+            font-size: 14px;
+            z-index: 10;
+            user-select: none;
+        }
+        #ui label {
+            cursor: pointer;
+        }
+
+    </style>
+</head>
+<body>
+    <canvas id="c"></canvas>
+    <div id="ui">
+        <label><input type="checkbox" id="gravity" checked> Включить гравитацию</label>
+    </div>
+     <script type="module">
+  
+
+        const canvas = document.getElementById("c");
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await adapter.requestDevice();
+        const context = canvas.getContext("webgpu");
+        const format = navigator.gpu.getPreferredCanvasFormat();
+
+        function resize() {
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = canvas.clientWidth * dpr;
+            canvas.height = canvas.clientHeight * dpr;
+            context.configure({ device, format, alphaMode: "opaque" });
+        }
+        resize();
+        window.addEventListener("resize", resize);
+
+        //  Параметры сетки 
+        const GRID_SIZE =10;
+        const VERTEX_COUNT = GRID_SIZE + 1;
+        const SIZE = 1.6;
+        const REST_LEN = SIZE / GRID_SIZE;
+        const GRAVITY = 0.001;
+        const ITERATIONS = 3;
+        const CENTER_I = 5;
+        const CENTER_J = 5;
+        const CENTER_IDX = CENTER_J * VERTEX_COUNT + CENTER_I;
+
+
+
+       
+        const AMP = 0.1;
+   
+        const particles = [];
+        for (let j = 0; j < VERTEX_COUNT; j++) {
+            for (let i = 0; i < VERTEX_COUNT; i++) {
+                const x = -SIZE/2 + i * REST_LEN;
+                const z = -SIZE/2 + j * REST_LEN;
+                const isCorner = (i === 0 || i === GRID_SIZE) && (j === 0 || j === GRID_SIZE);
+                particles.push({
+                    x, y: 0, z,
+                    px: x, py: 0, pz: z,
+                    pinned: isCorner,
+                    idx: j * VERTEX_COUNT + i,
+                    baseX: x,
+                    baseZ: z
+                });
+            }
+        }
+
+      
+        const TRIANGLE_COUNT = GRID_SIZE * GRID_SIZE * 2;
+        const TRIANGLE_VERT_COUNT = TRIANGLE_COUNT * 3;
+        const triData = new Float32Array(TRIANGLE_VERT_COUNT * 3);
+
+        const LINE_VERT_COUNT =
+            (VERTEX_COUNT * GRID_SIZE * 2) + 
+            (GRID_SIZE * GRID_SIZE * 2) +   
+            (GRID_SIZE * VERTEX_COUNT * 2); 
+        const lineData = new Float32Array(LINE_VERT_COUNT * 3);
+
+        const triBuf = device.createBuffer({
+            size: triData.byteLength,
+            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+        const lineBuf = device.createBuffer({
+            size: lineData.byteLength,
+            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+
+        //  Чекбокс и метка режима 
+        const gravityCheckbox = document.getElementById('gravity');
+      
+
+
+
+      
+        function simulatePhysics(time,GRAVITY ) {
+      
+                        for (const p of particles) {
+                    if (!p.pinned) p.py += Math.cos(0.75)*GRAVITY;p.pz += Math.sin(0.75)*GRAVITY;
+
+                }
+         
+
+                       const center = particles[CENTER_IDX];
+                        center.py += Math.cos(0.75)*AMP * Math.sin(time * 4.0)/5;
+   center.pz += Math.sin(0.75)*AMP * Math.sin(time * 4.0)/5;
+      
+
+                      for (const p of particles) {
+                if (p.pinned) continue;
+                const vx = (p.x - p.px);
+                const vy = (p.y - p.py) ;
+                const vz = (p.z - p.pz) ;
+                p.px = p.x;
+                p.py = p.y;
+                p.pz = p.z;
+                p.x += vx;
+                p.y += vy;
+                p.z += vz;
+            }
+
+                        for (let iter = 0; iter < ITERATIONS; iter++) {
+                for (let j = 0; j < VERTEX_COUNT; j++) {
+                    for (let i = 0; i < VERTEX_COUNT; i++) {
+                        const idx = j * VERTEX_COUNT + i;
+                        const a = particles[idx];
+
+                        if (i < GRID_SIZE) {
+                            const b = particles[idx + 1];
+                            const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+                            const dist = Math.hypot(dx, dy, dz) || 0.001;
+                            const diff = (REST_LEN - dist) / dist * 0.5;
+                            if (!a.pinned) {
+                                a.x -= dx * diff;
+                                a.y -= dy * diff;
+                                a.z -= dz * diff;
+                            }
+                            if (!b.pinned) {
+                                b.x += dx * diff;
+                                b.y += dy * diff;
+                                b.z += dz * diff;
+                            }
+                        }
+
+                        if (j < GRID_SIZE) {
+                            const b = particles[idx + VERTEX_COUNT];
+                            const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+                            const dist = Math.hypot(dx, dy, dz) || 0.001;
+                            const diff = (REST_LEN - dist) / dist * 0.5;
+                            if (!a.pinned) {
+                                a.x -= dx * diff;
+                                a.y -= dy * diff;
+                                a.z -= dz * diff;
+                            }
+                            if (!b.pinned) {
+                                b.x += dx * diff;
+                                b.y += dy * diff;
+                                b.z += dz * diff;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Выбор режима
+        function updateScene(time) {
+            const gravityOn = gravityCheckbox.checked;
+            if (gravityOn) {
+
+                simulatePhysics(time, 0.001);
+                          } else {
+                simulatePhysics(time, 0.0);
+                         }
+        }
+
+        // Построение геометрии (треугольники + линии) 
+        function buildGeometry() {
+            // Треугольники
+            let off = 0;
+            for (let j = 0; j < GRID_SIZE; j++) {
+                for (let i = 0; i < GRID_SIZE; i++) {
+                    const idx00 = j * VERTEX_COUNT + i;
+                    const idx01 = idx00 + 1;
+                    const idx10 = idx00 + VERTEX_COUNT;
+                    const idx11 = idx10 + 1;
+                    const p00 = particles[idx00];
+                    const p01 = particles[idx01];
+                    const p10 = particles[idx10];
+                    const p11 = particles[idx11];
+
+                    for (const p of [p00, p01, p11]) {
+                        triData[off++] = p.x;
+                        triData[off++] = p.y;
+                        triData[off++] = p.z;
+                    }
+                    for (const p of [p00, p11, p10]) {
+                        triData[off++] = p.x;
+                        triData[off++] = p.y;
+                        triData[off++] = p.z;
+                    }
+                }
+            }
+
+            // Линии (все рёбра + диагонали)
+            let lOff = 0;
+            // Горизонтальные
+            for (let j = 0; j < VERTEX_COUNT; j++) {
+                for (let i = 0; i < GRID_SIZE; i++) {
+                    const a = particles[j * VERTEX_COUNT + i];
+                    const b = particles[j * VERTEX_COUNT + i + 1];
+                    for (const p of [a, b]) {
+                        lineData[lOff++] = p.x;
+                        lineData[lOff++] = p.y;
+                        lineData[lOff++] = p.z;
+                    }
+                }
+            }
+            // Вертикальные
+            for (let i = 0; i < VERTEX_COUNT; i++) {
+                for (let j = 0; j < GRID_SIZE; j++) {
+                    const a = particles[j * VERTEX_COUNT + i];
+                    const b = particles[(j + 1) * VERTEX_COUNT + i];
+                    for (const p of [a, b]) {
+                        lineData[lOff++] = p.x;
+                        lineData[lOff++] = p.y;
+                        lineData[lOff++] = p.z;
+                    }
+                }
+            }
+            // Диагонали \
+            for (let j = 0; j < GRID_SIZE; j++) {
+                for (let i = 0; i < GRID_SIZE; i++) {
+                    const a = particles[j * VERTEX_COUNT + i];
+                    const b = particles[(j + 1) * VERTEX_COUNT + i + 1];
+                    for (const p of [a, b]) {
+                        lineData[lOff++] = p.x;
+                        lineData[lOff++] = p.y;
+                        lineData[lOff++] = p.z;
+                    }
+                }
+            }
+            // Диагонали /
+            for (let j = 0; j < GRID_SIZE; j++) {
+                for (let i = 0; i < GRID_SIZE; i++) {
+                    const a = particles[j * VERTEX_COUNT + i + 1];
+                    const b = particles[(j + 1) * VERTEX_COUNT + i];
+                    for (const p of [a, b]) {
+                        lineData[lOff++] = p.x;
+                        lineData[lOff++] = p.y;
+                        lineData[lOff++] = p.z;
+                    }
+                }
+            }
+        }
+
+        // Поворот
+        const shader = `
+          struct VertexInput{
+            @location(0) position: vec3f,
+          };
+
+          @vertex
+          fn vs_main(input:VertexInput)->@builtin(position) vec4f{
+            var p = input.position;
+
+            let ax = -0.75;
+            let ay =0.0;
+
+
+            let cx = cos(ax);
+            let sx = sin(ax);
+            let cy = cos(ay);
+            let sy = sin(ay);
+
+            // Поворот вокруг X
+            p = vec3(
+              p.x,
+              p.y * cx - p.z * sx,
+              p.y * sx + p.z * cx
+            );
+
+            // Поворот вокруг Y
+            p = vec3(
+              p.x * cy + p.z * sy,
+              p.y,
+             -p.x * sy + p.z * cy
+            );
+
+            let z = p.z + 3.0;
+
+            return vec4f(
+              p.x / z,
+              p.y / z,
+              0.0,
+              1.0
+            );
+          }
+
+          @fragment
+          fn fs_fill()->@location(0) vec4f{
+            return vec4f(0.55, 0.55, 0.55, 1.0);
+          }
+
+          @fragment
+          fn fs_line()->@location(0) vec4f{
+            return vec4f(0.0, 0.0, 0.0, 1.0);
+          }
+        `;
+
+        const vertexLayout = {
+            arrayStride: 12,
+            attributes: [{
+                shaderLocation: 0,
+                offset: 0,
+                format: "float32x3"
+            }]
+        };
+
+        const fillPipeline = device.createRenderPipeline({
+            layout: "auto",
+            vertex: {
+                module: device.createShaderModule({ code: shader }),
+                entryPoint: "vs_main",
+                buffers: [vertexLayout]
+            },
+            fragment: {
+                module: device.createShaderModule({ code: shader }),
+                entryPoint: "fs_fill",
+                targets: [{ format }]
+            },
+            primitive: { topology: "triangle-list" }
+        });
+
+        const linePipeline = device.createRenderPipeline({
+            layout: "auto",
+            vertex: {
+                module: device.createShaderModule({ code: shader }),
+                entryPoint: "vs_main",
+                buffers: [vertexLayout]
+            },
+            fragment: {
+                module: device.createShaderModule({ code: shader }),
+                entryPoint: "fs_line",
+                targets: [{ format }]
+            },
+            primitive: { topology: "line-list" }
+        });
+
+        //  Рендер-цикл 
+        let startTime = performance.now() / 1000;
+
+        function frame() {
+            const now = performance.now() / 1000;
+            const time = now - startTime;
+
+            updateScene(time);
+            buildGeometry();
+
+            device.queue.writeBuffer(triBuf, 0, triData);
+            device.queue.writeBuffer(lineBuf, 0, lineData);
+
+            const encoder = device.createCommandEncoder();
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [{
+                    view: context.getCurrentTexture().createView(),
+                    clearValue: { r: 0.1, g: 0.1, b: 0.18, a: 1 },
+                    loadOp: "clear",
+                    storeOp: "store"
+                }]
+            });
+
+            pass.setPipeline(fillPipeline);
+            pass.setVertexBuffer(0, triBuf);
+            pass.draw(TRIANGLE_VERT_COUNT);
+
+            pass.setPipeline(linePipeline);
+            pass.setVertexBuffer(0, lineBuf);
+            pass.draw(LINE_VERT_COUNT);
+
+            pass.end();
+            device.queue.submit([encoder.finish()]);
+
+            requestAnimationFrame(frame);
+        }
+
+        requestAnimationFrame(frame);
+    </script>
+</body>
+</html>
